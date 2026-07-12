@@ -1,0 +1,55 @@
+import express from 'express';
+import bcrypt from 'bcryptjs';
+import { v4 as uuid } from 'uuid';
+import db from '../db/index.js';
+import { signToken, requireAuth } from '../middleware/auth.js';
+
+const router = express.Router();
+
+const VALID_ROLES = ['fleet_manager', 'driver', 'safety_officer', 'financial_analyst'];
+
+router.post('/login', (req, res) => {
+  const { email, password } = req.body;
+  if (!email || !password) return res.status(400).json({ error: 'Email and password are required' });
+
+  const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email.toLowerCase().trim());
+  if (!user) return res.status(401).json({ error: 'Invalid email or password' });
+
+  const valid = bcrypt.compareSync(password, user.password_hash);
+  if (!valid) return res.status(401).json({ error: 'Invalid email or password' });
+
+  const token = signToken(user);
+  res.json({
+    token,
+    user: { id: user.id, name: user.name, email: user.email, role: user.role },
+  });
+});
+
+router.post('/register', (req, res) => {
+  const { name, email, password, role } = req.body;
+  if (!name || !email || !password || !role) {
+    return res.status(400).json({ error: 'name, email, password, role are required' });
+  }
+  if (!VALID_ROLES.includes(role)) {
+    return res.status(400).json({ error: `role must be one of ${VALID_ROLES.join(', ')}` });
+  }
+  const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email.toLowerCase().trim());
+  if (existing) return res.status(409).json({ error: 'Email already registered' });
+
+  const id = uuid();
+  const hash = bcrypt.hashSync(password, 10);
+  db.prepare('INSERT INTO users (id, name, email, password_hash, role) VALUES (?,?,?,?,?)')
+    .run(id, name, email.toLowerCase().trim(), hash, role);
+
+  const user = { id, name, email, role };
+  const token = signToken(user);
+  res.status(201).json({ token, user });
+});
+
+router.get('/me', requireAuth, (req, res) => {
+  const user = db.prepare('SELECT id, name, email, role FROM users WHERE id = ?').get(req.user.id);
+  if (!user) return res.status(404).json({ error: 'User not found' });
+  res.json({ user });
+});
+
+export default router;
